@@ -16,6 +16,73 @@ import (
 // resolved (first readable one wins).
 const Script = `export LC_ALL=C LANG=C
 PATH="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
+
+tmux_client_cwd() {
+    client_pid=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        set -- timeout 1 "$@"
+    fi
+    # tmate and older tmux versions can print both fields, even without
+    # the newer conditional format syntax.
+    "$@" -u list-clients -F '#{client_pid} #{pane_current_path}' </dev/null 2>/dev/null |
+        awk -v prefix="$client_pid /" 'index($0, prefix) == 1 { print substr($0, length(prefix)); exit }'
+}
+
+tmux_cwd() {
+    tr '\000' '\n' 2>/dev/null < "/proc/$2/cmdline" | (
+        mux=$1
+        pid=$2
+        proc="/proc/$pid"
+        IFS= read -r title || exit
+        socket= label=
+        # Some builds put the socket path in the process title.
+        case "$title" in
+            "$mux: client ("*')')
+                socket=${title#"$mux: client ("}
+                socket=${socket%')'}
+                ;;
+            *)
+                set --
+                while IFS= read -r arg; do set -- "$@" "$arg"; done
+                while getopts ':2c:CDdFf:hlL:NqS:T:uUvVk:n:r:a:' opt; do
+                    case "$opt" in
+                        S) socket=$OPTARG ;;
+                        L) label=$OPTARG ;;
+                    esac
+                done
+                ;;
+        esac
+        client_env=$(tr '\000' '\n' 2>/dev/null < "$proc/environ")
+        TMUX=$(printf '%s\n' "$client_env" | sed -n 's/^TMUX=//p')
+        TMUX_TMPDIR=$(printf '%s\n' "$client_env" | sed -n 's/^TMUX_TMPDIR=//p')
+        export TMUX TMUX_TMPDIR
+
+        set --
+        if [ -n "$socket" ]; then
+            case "$socket" in
+                /*) ;;
+                *) cd "$proc/cwd" 2>/dev/null || exit ;;
+            esac
+            set -- -S "$socket"
+        elif [ -n "$label" ]; then
+            set -- -L "$label"
+        elif [ "$mux" = tmate ] && [ -z "$TMUX" ]; then
+            # Starting tmate without a socket option creates a random socket.
+            for candidate in "${TMUX_TMPDIR:-/tmp}/tmate-$(id -u)"/*; do
+                [ -S "$candidate" ] || continue
+                cwd=$(tmux_client_cwd "$pid" tmate -S "$candidate")
+                if [ -n "$cwd" ]; then
+                    printf '%s\n' "$cwd"
+                    break
+                fi
+            done
+            exit
+        fi
+        tmux_client_cwd "$pid" "$mux" "$@"
+    )
+}
+
 echo "@@NLR static"
 echo "pid $$"
 echo "uname $(uname -srm 2>/dev/null)"
@@ -37,7 +104,24 @@ echo "@net"; cat /proc/net/dev 2>/dev/null
 echo "@df"; df -kP 2>/dev/null
 echo "@proc"; cat /proc/[0-9]*/stat 2>/dev/null | awk '{s=$0;e=0;while((i=index(s,")"))>0){e+=i;s=substr(s,i+1)};o=index($0,"(");if(o==0||e==0)next;n=split(substr($0,e+2),a," ");print substr($0,1,o-2),a[2],a[5],a[6],a[12],a[13],a[22],substr($0,o+1,e-o-1)}' 2>/dev/null
 echo "@env"; [ "$ID" != - ] && grep -lzx "LC_NLRSHELL=$ID" /proc/[0-9]*/environ 2>/dev/null
-echo "@cwd"; for p in $P; do (cd "/proc/$p/cwd" 2>/dev/null && pwd -P) && break; done
+echo "@cwd"
+for p in $P; do
+    comm=
+    IFS= read -r comm 2>/dev/null < "/proc/$p/comm"
+    case "$comm" in
+        tmux|'tmux: client')
+            tmux_cwd tmux "$p"
+            break
+            ;;
+        tmate|'tmate: client')
+            tmux_cwd tmate "$p"
+            break
+            ;;
+        # These multiplexers can forward OSC 7 from the pane.
+        zellij|screen|SCREEN) break ;;
+    esac
+    (cd "/proc/$p/cwd" 2>/dev/null && pwd -P) && break
+done
 echo "@@NLR end"
 done
 `
@@ -446,10 +530,7 @@ func (p *Parser) finish() *Snapshot {
 			}
 		}
 		if shell != 0 {
-			if fg := byPID[shell].tpgid; fg > 0 && fg != shell {
-				p.CwdPIDs = append(p.CwdPIDs, fg)
-			}
-			p.CwdPIDs = append(p.CwdPIDs, shell)
+			p.trackCwd(byPID, shell)
 			out := *s
 			return &out
 		}
@@ -475,16 +556,29 @@ func (p *Parser) finish() *Snapshot {
 			}
 		}
 		if shell != 0 {
-			if fg := byPID[shell].tpgid; fg > 0 && fg != shell {
-				p.CwdPIDs = append(p.CwdPIDs, fg)
-			}
-			p.CwdPIDs = append(p.CwdPIDs, shell)
+			p.trackCwd(byPID, shell)
 			break
 		}
 	}
 
 	out := *s
 	return &out
+}
+
+func (p *Parser) trackCwd(byPID map[int]*procInfo, shell int) {
+	fg := byPID[shell].tpgid
+	if fg > 0 && fg != shell {
+		p.CwdPIDs = append(p.CwdPIDs, fg)
+	}
+	p.CwdPIDs = append(p.CwdPIDs, shell)
+	if proc := byPID[p.CwdPIDs[0]]; proc != nil {
+		switch proc.name {
+		case "zellij", "screen", "SCREEN":
+			// The sampled path can still belong to the outer shell when
+			// the multiplexer began running after the previous sample.
+			p.cur.Cwd = ""
+		}
+	}
 }
 
 // topProcs keeps the union of the heaviest processes by CPU and by memory,

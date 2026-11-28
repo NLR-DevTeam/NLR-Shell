@@ -2,6 +2,9 @@ package monitor
 
 import (
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -177,5 +180,106 @@ func TestMarkerFindsShell(t *testing.T) {
 	p.Marker = "bad marker; rm -rf /"
 	if got := p.TickLine(); got != "- 301 300\n" {
 		t.Fatalf("unsafe marker passed through: %q", got)
+	}
+}
+
+func TestScriptFollowsMultiplexers(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh to run the remote monitor script")
+	}
+	dir := t.TempDir()
+	fixtures := map[string]string{
+		"proc/11/comm":    "tmux: client\n",
+		"proc/11/cmdline": "tmux\x00-f\x00config file\x00-Lproject name\x00attach\x00",
+		"proc/11/environ": "TMUX_TMPDIR=/tmp/project files\x00",
+		"proc/12/comm":    "tmux: client\n",
+		"proc/12/cmdline": "tmux: client (/tmp/other socket)\x00",
+		"proc/12/environ": "",
+		"proc/13/comm":    "bash\n",
+		"proc/14/comm":    "tmux\n",
+		"proc/14/cmdline": "tmux\x00attach\x00",
+		"proc/14/environ": "",
+		"proc/15/comm":    "tmate: client\n",
+		"proc/15/cmdline": "tmate\x00-a\x00authorized keys\x00-S\x00/tmp/share socket\x00attach\x00",
+		"proc/15/environ": "",
+		"proc/16/comm":    "zellij\n",
+		"proc/17/comm":    "screen\n",
+		"bin/df":          "#!/bin/sh\nexit 0\n",
+		"bin/tmux": `#!/bin/sh
+case "$1" in
+    -L) [ "$2" = "project name" ] && [ "$TMUX_TMPDIR" = "/tmp/project files" ] || exit 1; shift 2; pid=11 ;;
+    -S) [ "$2" = "/tmp/other socket" ] || exit 1; shift 2; pid=12 ;;
+    *) pid=14 ;;
+esac
+[ "$1" = -u ] && [ "$2" = list-clients ] && [ "$3" = -F ] || exit 1
+[ "$4" = '#{client_pid} #{pane_current_path}' ] || exit 1
+printf '%s\n' '111 /other client'
+case "$pid" in
+    11) printf '%s\n' '11 /srv/项目文件' ;;
+    12) printf '%s\n' '12 /srv/active pane' ;;
+esac
+`,
+		"bin/tmate": `#!/bin/sh
+[ "$1" = -S ] && [ "$2" = "/tmp/share socket" ] || exit 1
+[ "$3" = -u ] && [ "$4" = list-clients ] && [ "$5" = -F ] || exit 1
+[ "$6" = '#{client_pid} #{pane_current_path}' ] || exit 1
+printf '%s\n' '151 /other client' '15 /srv/shared pane'
+`,
+	}
+	for name, contents := range fixtures {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pid := range []string{"13", "16", "17"} {
+		if err := os.Mkdir(filepath.Join(dir, "proc", pid, "cwd"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The synthetic proc files let the full remote script run without an SSH
+	// server or a host tmux session.
+	script := strings.ReplaceAll(Script, "/proc/", "./proc/")
+	cmd := exec.Command(sh)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader("PATH=\"$PWD/bin:$PATH\"\n" + script + "- 11 13\n- 12 13\n- 14 13\n- 15 13\n- 16 13\n- 17 13\n- 13\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run monitor: %v\n%s", err, out)
+	}
+	p := NewParser()
+	var dirs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if snap, ok := p.Feed(line); ok {
+			dirs = append(dirs, snap.Cwd)
+		}
+	}
+	if len(dirs) != 7 || dirs[0] != "/srv/项目文件" || dirs[1] != "/srv/active pane" || dirs[2] != "" ||
+		dirs[3] != "/srv/shared pane" || dirs[4] != "" || dirs[5] != "" || !strings.HasSuffix(dirs[6], "/proc/13/cwd") {
+		t.Fatalf("unexpected working directories: %q\n%s", dirs, out)
+	}
+}
+
+func TestIgnoreOuterCwdOnEnteringReportingMultiplexer(t *testing.T) {
+	for _, mux := range []string{"zellij", "screen", "SCREEN"} {
+		t.Run(mux, func(t *testing.T) {
+			p := NewParser()
+			p.Marker = "abc123"
+			sample := "@@NLR begin\n@proc\n13 10 34816 16 0 0 1 bash\n16 13 34816 16 0 0 1 " + mux +
+				"\n@env\n/proc/13/environ\n@cwd\n/home/outer\n@@NLR end\n"
+			for _, line := range strings.Split(sample, "\n") {
+				if got, ok := p.Feed(line); ok && got.Cwd != "" {
+					t.Fatalf("using outer shell directory %q while %s is foreground", got.Cwd, mux)
+				}
+			}
+			if got := p.TickLine(); got != "abc123 16 13\n" {
+				t.Fatalf("tick: %q", got)
+			}
+		})
 	}
 }

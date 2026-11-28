@@ -22,6 +22,8 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"nlrshell/internal/monitor"
 )
 
 // Server is a running test server.
@@ -365,14 +367,8 @@ func (s *Server) exec(sc *ssh.ServerConn, ch ssh.Channel, cmd string) uint32 {
 // monitor imitates the output of monitor.Script on a small Linux VM.
 func (s *Server) monitor(sc *ssh.ServerConn, ch ssh.Channel) {
 	in := bufio.NewReader(ch)
-	for {
-		line, err := in.ReadString('\n')
-		if err != nil {
-			return
-		}
-		if strings.TrimSpace(line) == "done" {
-			break
-		}
+	if _, err := io.CopyN(io.Discard, in, int64(len(monitor.Script))); err != nil {
+		return
 	}
 	fmt.Fprint(ch, "@@NLR static\npid 2001\nuname Linux 6.8.0-45-generic x86_64\nhost nlr-demo\nos Ubuntu 24.04.1 LTS\ncpu  Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz\nncpu 4\ntick 100\npage 4096\nuser demo\n@@NLR ready\n")
 

@@ -138,9 +138,22 @@ func (fv *filesView) taskRow(gtx layout.Context, ti sshx.TransferInfo) layout.Di
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return column(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.txt(gtx, ti.Name, 13, th.Text) }),
-					vspace(5),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.progress(gtx, frac, 3, barC) }),
-					vspace(4),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						const markerSize = 12
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								return th.progress(gtx, frac, 3, barC)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if ti.State != sshx.TransferDone {
+									return layout.Spacer{Height: markerSize}.Layout(gtx)
+								}
+								return layout.Inset{Left: 5}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return drawIcon(gtx, icDone, markerSize, barC)
+								})
+							}),
+						)
+					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.txt(gtx, status, 11, sc) }),
 				)
 			}),
