@@ -21,27 +21,24 @@ import (
 
 	"nlrshell/internal/monitor"
 	"nlrshell/internal/sshx"
+	"nlrshell/internal/store"
 )
 
 const maxProcRows = 14
 
-// monitorView is the system resource sidebar.
+// monitorView holds the widgets shared by the session's monitor panels.
 type monitorView struct {
-	sv   *sessionView
-	list widget.List
-	fade listFade
+	sv *sessionView
 
 	sortMem        bool
 	cpuHdr, memHdr widget.Clickable
-	coresClk       widget.Clickable
-	coresOpen      bool
 	procRC         [maxProcRows]rightClick
 	procs          []monitor.Proc
 	copyText       string
 }
 
 func newMonitorView(sv *sessionView) *monitorView {
-	return &monitorView{sv: sv, coresOpen: true}
+	return &monitorView{sv: sv}
 }
 
 // sparkline draws one or two series as filled area charts in a box.
@@ -147,12 +144,7 @@ func (m *monitorView) kvs(gtx layout.Context, k, v string, secret bool) layout.D
 	)
 }
 
-// Layout draws the sidebar.
-func (m *monitorView) Layout(gtx layout.Context) layout.Dimensions {
-	a := m.sv.a
-	th := a.th
-	size := gtx.Constraints.Max
-	fill(gtx.Ops, image.Rectangle{Max: size}, th.Bg1)
+func (m *monitorView) panels(gtx layout.Context) map[store.ServerPanelID]layout.Widget {
 	if m.copyText != "" {
 		gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(m.copyText))})
 		m.copyText = ""
@@ -163,15 +155,42 @@ func (m *monitorView) Layout(gtx layout.Context) layout.Dimensions {
 	if m.memHdr.Clicked(gtx) {
 		m.sortMem = true
 	}
-	if m.coresClk.Clicked(gtx) {
-		m.coresOpen = !m.coresOpen
-	}
-
 	d := m.sv.sess.Monitor()
-	p := m.sv.sess.Profile
 	state := m.sv.sess.State()
 
-	header := func(gtx layout.Context) layout.Dimensions {
+	panels := map[store.ServerPanelID]layout.Widget{
+		store.PanelServer:    m.serverInfo(d, state),
+		store.PanelCPU:       m.cpu(d),
+		store.PanelMemory:    m.memory(d),
+		store.PanelNetwork:   m.network(d),
+		store.PanelDisks:     m.disks(d),
+		store.PanelProcesses: m.processes(d),
+	}
+	var status string
+	switch {
+	case state != sshx.StateConnected:
+		status = "未连接"
+	case d.Unsupported:
+		status = "不支持监控"
+	case !d.Ready:
+		status = "加载中…"
+	}
+	if status != "" {
+		for id := range panels {
+			if id != store.PanelServer {
+				panels[id] = m.panelStatus(serverPanelLabels[id], status)
+			}
+		}
+	} else if len(d.Snap.Disks) == 0 {
+		panels[store.PanelDisks] = m.panelStatus("磁盘", "无磁盘数据")
+	}
+	return panels
+}
+
+func (m *monitorView) serverInfo(d sshx.MonitorData, state sshx.State) layout.Widget {
+	th := m.sv.a.th
+	p := m.sv.sess.Profile
+	return func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Left: 14, Right: 14, Top: 14}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			host := d.Static.Host
 			if host == "" {
@@ -220,41 +239,13 @@ func (m *monitorView) Layout(gtx layout.Context) layout.Dimensions {
 		})
 	}
 
-	var sections []layout.Widget
-	sections = append(sections, header)
-	switch {
-	case state != sshx.StateConnected:
-		sections = append(sections, m.note("未连接"))
-	case d.Unsupported:
-		sections = append(sections, m.note("不支持监控"))
-	case !d.Ready:
-		sections = append(sections, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Left: 14, Top: 18}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.spinner(gtx, 16) }),
-					hspace(10),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.txt(gtx, "加载中…", 12, th.Text2) }),
-				)
-			})
-		})
-	default:
-		sections = append(sections, m.cpu(d), m.memory(d), m.network(d), m.disks(d), m.processes(d))
-	}
-	sections = append(sections, func(gtx layout.Context) layout.Dimensions { return layout.Spacer{Height: 16}.Layout(gtx) })
-
-	gtx.Constraints = layout.Exact(size)
-	th.autoHideList(gtx, &m.list, &m.fade, len(sections), func(gtx layout.Context, i int) layout.Dimensions {
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		return sections[i](gtx)
-	})
-	return layout.Dimensions{Size: size}
 }
 
-func (m *monitorView) note(s string) layout.Widget {
+func (m *monitorView) panelStatus(title, status string) layout.Widget {
 	th := m.sv.a.th
 	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Left: 14, Right: 14, Top: 18}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return Label{Text: s, Size: 12, Color: th.Text3, MaxLines: -1}.Layout(gtx, th)
+		return m.section(gtx, title, "", th.Text, func(gtx layout.Context) layout.Dimensions {
+			return th.txt(gtx, status, 12, th.Text3)
 		})
 	}
 }
@@ -411,9 +402,6 @@ func (m *monitorView) network(d sshx.MonitorData) layout.Widget {
 func (m *monitorView) disks(d sshx.MonitorData) layout.Widget {
 	th := m.sv.a.th
 	return func(gtx layout.Context) layout.Dimensions {
-		if len(d.Snap.Disks) == 0 {
-			return layout.Dimensions{}
-		}
 		return m.section(gtx, "磁盘", "", th.Text, func(gtx layout.Context) layout.Dimensions {
 			var rows []layout.FlexChild
 			for i, dk := range d.Snap.Disks {

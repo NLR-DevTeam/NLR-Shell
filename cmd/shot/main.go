@@ -660,8 +660,13 @@ func main() {
 		sess().Transfers.Download("/var/log/syslog", filepath.Join(dir, "dl"))
 		sess().Transfers.Download("/tmp/backup-2026-09-30.tar.gz", filepath.Join(dir, "dl"))
 		sess().Transfers.Download("/etc/does-not-exist", filepath.Join(dir, "dl"))
-		a.ShowTasks(true)
 		d.run(700 * time.Millisecond)
+		a.Flush()
+		for _, panel := range st.Settings().ServerPanels {
+			if panel.ID == store.PanelTasks && panel.Hidden {
+				fail("the transfer panel did not open for new tasks")
+			}
+		}
 		d.shot("transfers")
 		a.ShowTasks(false)
 	}
@@ -746,15 +751,45 @@ func main() {
 		}
 		a.OpenSettings()
 		d.run(100 * time.Millisecond)
-		// The settings dialog is centered and 726dp tall; the check box is
-		// its fourth to last row, 565dp below the top edge.
-		top := (float32(d.size.Y) - d.px(726)) / 2
-		d.click(d.px(500), top+d.px(565), pointer.ButtonPrimary)
-		d.key(key.NameReturn, 0) // 保存
-		d.run(100 * time.Millisecond)
-		if !st.Settings().CloseOnExit {
-			fail("saving the settings dialog did not store CloseOnExit")
+		d.settingsCategory(4) // 监控
+		_, top, right := d.settingsBounds()
+		d.click(right-d.px(70), top+d.px(135), pointer.ButtonPrimary)
+		d.clearField()
+		d.typeText("0")
+		initialInterval := st.Settings().MonitorInterval
+		d.settingsCategory(1) // 通用
+		if st.Settings().MonitorInterval != initialInterval {
+			fail("invalid monitoring interval was saved on blur")
 		}
+		d.click(right-d.px(59), top+d.px(128), pointer.ButtonPrimary)
+		if !st.Settings().CloseOnExit || a.DialogCount() != 1 {
+			fail("the switch did not save immediately")
+		}
+		d.settingsCategory(4) // 监控
+		d.click(right-d.px(70), top+d.px(135), pointer.ButtonPrimary)
+		d.clearField()
+		d.typeText("3")
+		if st.Settings().MonitorInterval != initialInterval {
+			fail("monitoring interval was saved before editing finished")
+		}
+		d.click(right-d.px(160), top+d.px(220), pointer.ButtonPrimary)
+		if st.Settings().MonitorInterval != 3 {
+			fail("monitoring interval was not saved on blur")
+		}
+		d.click(right-d.px(70), top+d.px(135), pointer.ButtonPrimary)
+		d.clearField()
+		d.typeText("4\n")
+		if st.Settings().MonitorInterval != 4 || a.DialogCount() != 1 {
+			fail("Enter did not save the monitoring interval and keep settings open")
+		}
+		d.click(right-d.px(70), top+d.px(135), pointer.ButtonPrimary)
+		d.clearField()
+		d.typeText("5")
+		d.click(right-d.px(70), top-d.px(16), pointer.ButtonPrimary)
+		if st.Settings().MonitorInterval != 5 || a.DialogCount() != 1 {
+			fail("clicking the background did not save the monitoring interval")
+		}
+		d.key(key.NameEscape, 0)
 		// Exiting one of two sessions closes its page and nothing else.
 		st.SetPassword(demo.ID, "demo")
 		prof, _ := st.Profile(demo.ID)

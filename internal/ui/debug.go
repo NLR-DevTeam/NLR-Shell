@@ -4,6 +4,7 @@ import (
 	"image"
 
 	"nlrshell/internal/sshx"
+	"nlrshell/internal/store"
 )
 
 // The helpers in this file exist for the off-screen renderer (cmd/shot) and
@@ -61,11 +62,9 @@ func (a *App) MCPState() (running bool, url string) {
 	return running, url
 }
 
-// ShowTasks opens or closes the task list of the active tab's file panel.
+// ShowTasks opens or closes the transfer panel.
 func (a *App) ShowTasks(on bool) {
-	if sv := a.current(); sv != nil {
-		sv.files.showTasks = on
-	}
+	a.showServerPanels(store.PanelTasks, on)
 }
 
 // OpenRemote opens a remote file of the active session the way a double
@@ -117,6 +116,9 @@ func (a *App) BackgroundLoaded() bool { return a.bg.size.X > 0 }
 func (a *App) OpenFontList() {
 	for _, d := range a.dialogs {
 		if s, ok := d.(*settingsDialog); ok {
+			s.selectCategory(settingsTerminal)
+			s.pages[settingsTerminal].list.Position.First = 0
+			s.pages[settingsTerminal].list.Position.Offset = 0
 			s.fontFamily.open = true
 		}
 	}

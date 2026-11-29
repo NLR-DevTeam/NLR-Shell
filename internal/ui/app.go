@@ -80,10 +80,11 @@ type App struct {
 	toasts  []toast
 	// menuOut and dialogsOut are a menu and dialogs that were closed and are
 	// fading out; dialogAt is when each dialog opened or closed.
-	menuOut                      *menu
-	dialogsOut                   []Dialog
-	dialogAt                     map[Dialog]time.Time
-	sideFade, filesFade, cmdFade fader
+	menuOut      *menu
+	dialogsOut   []Dialog
+	dialogAt     map[Dialog]time.Time
+	cmdFade      fader
+	panelEditing bool
 
 	// mods are the modifier keys held at the last pointer event.
 	mods key.Modifiers
@@ -92,14 +93,14 @@ type App struct {
 	askExit, quitting atomic.Bool
 	exitDlg           *confirmDialog
 
-	logoClk, homeClk, addClk          widget.Clickable
-	homeChrome                        tabChrome
-	drag                              tabDrag
-	winBtns                           [3]widget.Clickable
-	sideBtn, filesBtn, tunBtn, setBtn widget.Clickable
-	privBtn                           widget.Clickable
-	privLast                          time.Time
-	homeRC                            rightClick
+	logoClk, homeClk, addClk widget.Clickable
+	homeChrome               tabChrome
+	drag                     tabDrag
+	winBtns                  [3]widget.Clickable
+	dockBtn, tunBtn, setBtn  widget.Clickable
+	privBtn                  widget.Clickable
+	privLast                 time.Time
+	homeRC                   rightClick
 }
 
 // New creates the app.
@@ -260,9 +261,7 @@ func (a *App) DropFiles(paths []string) {
 			a.Toast(toastInfo, "请先打开连接")
 			return
 		}
-		if !a.set.ShowFiles {
-			a.updateSettings(func(s *store.Settings) { s.ShowFiles = true })
-		}
+		a.showServerPanels(store.PanelFiles, true)
 		sv.files.upload(paths)
 	})
 }
@@ -277,6 +276,9 @@ func (a *App) Connect(p store.Profile) {
 }
 
 func (a *App) activate(i int) {
+	if sv := a.current(); sv != nil && i != a.active {
+		sv.docks.drag = serverPanelDrag{}
+	}
 	if i >= len(a.tabs) {
 		i = len(a.tabs) - 1
 	}
@@ -395,7 +397,7 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 func (a *App) shortcuts(gtx layout.Context) {
 	var filters []event.Filter
 	modal := len(a.dialogs) > 0
-	if a.menu != nil || modal {
+	if a.menu != nil || modal || (a.panelEditing && a.current() != nil) {
 		filters = append(filters, key.Filter{Name: key.NameEscape})
 	}
 	if modal {
@@ -436,6 +438,8 @@ func (a *App) shortcuts(gtx layout.Context) {
 				a.closeMenu()
 			} else if n := len(a.dialogs); n > 0 {
 				a.dialogs[n-1].Cancel(a)
+			} else {
+				a.panelEditing = false
 			}
 		case ke.Name == key.NameReturn || ke.Name == key.NameEnter:
 			if n := len(a.dialogs); n > 0 {
@@ -470,9 +474,9 @@ func (a *App) shortcuts(gtx layout.Context) {
 				a.Connect(sv.sess.Profile)
 			}
 		case ke.Name == "B":
-			a.updateSettings(func(s *store.Settings) { s.ShowSidebar = !s.ShowSidebar })
+			a.showServerPanels("", !a.monitorPanelsVisible())
 		case ke.Name == "E":
-			a.updateSettings(func(s *store.Settings) { s.ShowFiles = !s.ShowFiles })
+			a.showServerPanels(store.PanelFiles, !a.serverPanelVisible(store.PanelFiles))
 		}
 	}
 }
@@ -520,11 +524,8 @@ func (a *App) layoutTitlebar(gtx layout.Context) layout.Dimensions {
 	if a.winBtns[2].Clicked(gtx) {
 		a.quit()
 	}
-	if a.sideBtn.Clicked(gtx) {
-		a.updateSettings(func(s *store.Settings) { s.ShowSidebar = !s.ShowSidebar })
-	}
-	if a.filesBtn.Clicked(gtx) {
-		a.updateSettings(func(s *store.Settings) { s.ShowFiles = !s.ShowFiles })
+	if a.dockBtn.Clicked(gtx) && a.current() != nil {
+		a.serverPanelMenu()
 	}
 	if a.tunBtn.Clicked(gtx) {
 		if sv := a.current(); sv != nil {
@@ -628,8 +629,7 @@ func (a *App) layoutTitlebar(gtx layout.Context) layout.Dimensions {
 	tools := []toolBtn{privacy, {&a.setBtn, icSettings, false, "设置"}}
 	if sv := a.current(); sv != nil {
 		tools = []toolBtn{
-			{&a.sideBtn, icMonitor, a.set.ShowSidebar, "监控"},
-			{&a.filesBtn, icFiles, a.set.ShowFiles, "文件"},
+			{&a.dockBtn, icSidebar, a.panelEditing, "面板布局"},
 			{&a.tunBtn, icTunnel, sv.activeForwards() > 0, "端口转发"},
 			privacy,
 			{&a.setBtn, icSettings, false, "设置"},

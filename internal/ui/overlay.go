@@ -334,6 +334,12 @@ func (a *App) layoutDialogs(gtx layout.Context) {
 			dgtx = dgtx.Disabled()
 		}
 		draw(dgtx, d, a.animIn(gtx, a.dialogAt[d], animDialog))
+		if settings, ok := d.(*settingsDialog); top && ok {
+			// Settings fields commit when a click leaves the editor, including on the scrim.
+			pass := pointer.PassOp{}.Push(gtx.Ops)
+			event.Op(gtx.Ops, &settings.blur)
+			pass.Pop()
+		}
 		area.Pop()
 	}
 	// Closed dialogs fade out on top. They are pass-through, so that input
@@ -615,14 +621,18 @@ type toast struct {
 	until time.Time
 }
 
-// Toast shows a transient message in the corner of the window.
-func (a *App) Toast(kind int, msg string) {
+func newToast(kind int, msg string) toast {
 	d := 3500 * time.Millisecond
 	if kind == toastError {
 		d = 7 * time.Second
 	}
 	now := time.Now()
-	a.toasts = append(a.toasts, toast{kind: kind, msg: msg, born: now, until: now.Add(d)})
+	return toast{kind: kind, msg: msg, born: now, until: now.Add(d)}
+}
+
+// Toast shows a transient message in the corner of the window.
+func (a *App) Toast(kind int, msg string) {
+	a.toasts = append(a.toasts, newToast(kind, msg))
 	if len(a.toasts) > 4 {
 		a.toasts = a.toasts[len(a.toasts)-4:]
 	}
@@ -630,7 +640,6 @@ func (a *App) Toast(kind int, msg string) {
 }
 
 func (a *App) layoutToasts(gtx layout.Context) {
-	th := a.th
 	live := a.toasts[:0]
 	for _, t := range a.toasts {
 		if t.until.After(gtx.Now) {
@@ -638,58 +647,61 @@ func (a *App) layoutToasts(gtx layout.Context) {
 		}
 	}
 	a.toasts = live
-	if len(live) == 0 {
-		return
-	}
 	// Toasts stack downwards from the top right corner, where they do not
 	// cover the buttons along the bottom edge.
 	y := gtx.Dp(titleH) + gtx.Dp(12)
 	for i := len(live) - 1; i >= 0; i-- {
-		t := live[i]
-		gtx.Execute(op.InvalidateCmd{At: t.until})
-		ic, c := icInfo, th.Blue
-		switch t.kind {
-		case toastOK:
-			ic, c = icDone, th.Accent
-		case toastError:
-			ic, c = icError, th.Danger
-		}
-		rec := op.Record(gtx.Ops)
-		cgtx := gtx
-		cgtx.Constraints = layout.Constraints{Max: image.Pt(min(gtx.Dp(460), gtx.Constraints.Max.X-gtx.Dp(32)), gtx.Dp(200))}
-		d := layout.Inset{Left: 12, Right: 14, Top: 10, Bottom: 10}.Layout(cgtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Start}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return drawIcon(gtx, ic, 18, c) }),
-				hspace(10),
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints.Min.X = 0
-					return Label{Text: t.msg, Size: 13, Color: th.Text, MaxLines: 4}.Layout(gtx, th)
-				}),
-			)
+		d := a.layoutToast(gtx, live[i], image.Pt(gtx.Dp(16), 0), func(size image.Point) image.Point {
+			return image.Pt(gtx.Constraints.Max.X-size.X-gtx.Dp(16), y)
 		})
-		call := rec.Stop()
-		// Toasts slide in from the right and fade away at the end.
-		p := a.animIn(gtx, t.born, animToast)
-		if a.set.Animations {
-			if left := t.until.Sub(gtx.Now); left < animToast {
-				p = min(p, float32(left)/float32(animToast))
-				gtx.Execute(op.InvalidateCmd{})
-			} else {
-				gtx.Execute(op.InvalidateCmd{At: t.until.Add(-animToast)})
-			}
-		}
-		pos := image.Pt(gtx.Constraints.Max.X-d.Size.X-gtx.Dp(16), y)
-		st := op.Offset(pos).Push(gtx.Ops)
-		faded(gtx, p, image.Pt(gtx.Dp(16), 0), func() {
-			r := image.Rectangle{Max: d.Size}
-			shadow(gtx.Ops, r, gtx.Dp(8))
-			fillRR(gtx.Ops, r, gtx.Dp(8), th.Bg2)
-			strokeRR(gtx.Ops, r, gtx.Dp(8), float32(gtx.Dp(1)), mix(th.BorderHi, c, 0.35))
-			call.Add(gtx.Ops)
-		})
-		st.Pop()
 		y += d.Size.Y + gtx.Dp(8)
 	}
+}
+
+func (a *App) layoutToast(gtx layout.Context, t toast, slide image.Point, position func(image.Point) image.Point) layout.Dimensions {
+	th := a.th
+	gtx.Execute(op.InvalidateCmd{At: t.until})
+	ic, c := icInfo, th.Blue
+	switch t.kind {
+	case toastOK:
+		ic, c = icDone, th.Accent
+	case toastError:
+		ic, c = icError, th.Danger
+	}
+	rec := op.Record(gtx.Ops)
+	cgtx := gtx
+	cgtx.Constraints = layout.Constraints{Max: image.Pt(max(0, min(gtx.Dp(460), gtx.Constraints.Max.X-gtx.Dp(32))), gtx.Dp(200))}
+	d := layout.Inset{Left: 12, Right: 14, Top: 10, Bottom: 10}.Layout(cgtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Alignment: layout.Start}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return drawIcon(gtx, ic, 18, c) }),
+			hspace(10),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = 0
+				return Label{Text: t.msg, Size: 13, Color: th.Text, MaxLines: 4}.Layout(gtx, th)
+			}),
+		)
+	})
+	call := rec.Stop()
+	// Slide in and fade away at the end.
+	p := a.animIn(gtx, t.born, animToast)
+	if a.set.Animations {
+		if left := t.until.Sub(gtx.Now); left < animToast {
+			p = min(p, float32(left)/float32(animToast))
+			gtx.Execute(op.InvalidateCmd{})
+		} else {
+			gtx.Execute(op.InvalidateCmd{At: t.until.Add(-animToast)})
+		}
+	}
+	st := op.Offset(position(d.Size)).Push(gtx.Ops)
+	faded(gtx, p, slide, func() {
+		r := image.Rectangle{Max: d.Size}
+		shadow(gtx.Ops, r, gtx.Dp(8))
+		fillRR(gtx.Ops, r, gtx.Dp(8), th.Bg2)
+		strokeRR(gtx.Ops, r, gtx.Dp(8), float32(gtx.Dp(1)), mix(th.BorderHi, c, 0.35))
+		call.Add(gtx.Ops)
+	})
+	st.Pop()
+	return d
 }
 
 // Website is opened by the about dialog.

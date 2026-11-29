@@ -696,13 +696,13 @@ func abs(n int) int {
 }
 
 // Layout draws the terminal filling the available space.
-func (v *TermView) Layout(gtx layout.Context) layout.Dimensions {
+func (v *TermView) Layout(gtx layout.Context, resize bool) layout.Dimensions {
 	size := gtx.Constraints.Max
 	v.measure(gtx)
 	sbW := gtx.Dp(10)
 	cols := max((size.X-2*v.padding.X-sbW)/v.cellW, 2)
 	rows := max((size.Y-2*v.padding.Y)/v.cellH, 1)
-	if cols != v.cols || rows != v.rows {
+	if resize && (cols != v.cols || rows != v.rows) {
 		v.cols, v.rows = cols, rows
 		if v.OnSize != nil {
 			v.OnSize(cols, rows)

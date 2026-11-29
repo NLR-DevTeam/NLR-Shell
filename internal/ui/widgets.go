@@ -415,15 +415,20 @@ func (th *Theme) checkboxW(gtx layout.Context, b *widget.Bool, label layout.Widg
 	})
 }
 
-// toggle draws an on/off switch for b.
-func (th *Theme) toggle(gtx layout.Context, b *widget.Bool) layout.Dimensions {
+// toggle draws an on/off switch for b. The compact track keeps the same hit area.
+func (th *Theme) toggle(gtx layout.Context, b *widget.Bool, compact bool) layout.Dimensions {
 	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		w, h, pad := gtx.Dp(38), gtx.Dp(22), gtx.Dp(3)
-		r := image.Rectangle{Max: image.Pt(w, h)}
-		knob, x := th.Text3, pad
+		hit := image.Pt(gtx.Dp(38), gtx.Dp(22))
+		w, h, pad := hit.X, hit.Y, gtx.Dp(3)
+		if compact {
+			w, h, pad = gtx.Dp(32), gtx.Dp(18), gtx.Dp(2)
+		}
+		y := (hit.Y - h) / 2
+		r := image.Rect(hit.X-w, y, hit.X, y+h)
+		knob, x := th.Text3, r.Min.X+pad
 		if b.Value {
 			fillRR(gtx.Ops, r, h/2, th.Accent)
-			knob, x = th.AccentFg, w-h+pad
+			knob, x = th.AccentFg, r.Max.X-h+pad
 		} else {
 			fillRR(gtx.Ops, r, h/2, th.Bg0)
 			c := th.BorderHi
@@ -433,11 +438,11 @@ func (th *Theme) toggle(gtx layout.Context, b *widget.Bool) layout.Dimensions {
 			strokeRR(gtx.Ops, r, h/2, float32(gtx.Dp(1)), c)
 		}
 		d := h - 2*pad
-		fillRR(gtx.Ops, image.Rect(x, pad, x+d, pad+d), d/2, knob)
-		a := clip.Rect(r).Push(gtx.Ops)
+		fillRR(gtx.Ops, image.Rect(x, y+pad, x+d, y+pad+d), d/2, knob)
+		a := clip.Rect{Max: hit}.Push(gtx.Ops)
 		pointer.CursorPointer.Add(gtx.Ops)
 		a.Pop()
-		return layout.Dimensions{Size: r.Max}
+		return layout.Dimensions{Size: hit}
 	})
 }
 

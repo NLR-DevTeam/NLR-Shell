@@ -77,6 +77,7 @@ type fontCombo struct {
 	// items, if set, supplies the list instead of the installed fonts; ok is
 	// false while it is still loading.
 	items     func() (list []string, ok bool)
+	commit    func(layout.Context) // optional action when a choice or typed value is confirmed
 	open      bool
 	filtering bool // the list is filtered by the typed text
 	// picked is the value last chosen from the list; the change event its
@@ -92,7 +93,11 @@ type fontCombo struct {
 // Layout draws the input with its label and, when open, the list below it.
 func (c *fontCombo) Layout(gtx layout.Context, th *Theme) layout.Dimensions {
 	c.setup()
-	if _, changed := c.Events(gtx); changed && gtx.Focused(&c.Editor) && c.Text() != c.picked {
+	submitted, changed := c.Events(gtx)
+	if submitted && c.commit != nil {
+		c.open = false
+		c.commit(gtx)
+	} else if changed && gtx.Focused(&c.Editor) && c.Text() != c.picked {
 		c.open, c.filtering = true, true
 	}
 	if c.toggle.Clicked(gtx) {
@@ -103,8 +108,11 @@ func (c *fontCombo) Layout(gtx layout.Context, th *Theme) layout.Dimensions {
 		if !ok {
 			break
 		}
-		if _, ok := e.(pointer.Event); ok {
+		if p, ok := e.(pointer.Event); ok && p.Kind == pointer.Press {
 			c.open = false
+			if c.commit != nil && gtx.Focused(&c.Editor) {
+				c.commit(gtx)
+			}
 		}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -166,7 +174,11 @@ func (c *fontCombo) layoutList(gtx layout.Context, th *Theme, w int) {
 			c.SetText(f)
 			c.picked = f
 			c.open = false
-			gtx.Execute(key.FocusCmd{Tag: &c.Editor})
+			if c.commit != nil {
+				c.commit(gtx)
+			} else {
+				gtx.Execute(key.FocusCmd{Tag: &c.Editor})
+			}
 		}
 	}
 	if !c.open {

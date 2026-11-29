@@ -7,18 +7,42 @@ import (
 
 	"gioui.org/font"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 
 	"nlrshell/internal/sshx"
+	"nlrshell/internal/store"
 )
 
-// tasks draws the transfer list shown beside the file list.
-func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
-	a := fv.a
+type tasksView struct {
+	sv           *sessionView
+	seq          int
+	list         widget.List
+	buttons      map[int]*widget.Clickable
+	clear, close widget.Clickable
+}
+
+// showNew opens the transfer panel when this session starts a new task.
+func (tv *tasksView) showNew() {
+	if seq := tv.sv.sess.Transfers.Seq(); seq != tv.seq {
+		tv.seq = seq
+		tv.sv.a.showServerPanels(store.PanelTasks, true)
+	}
+}
+
+func (tv *tasksView) Layout(gtx layout.Context) layout.Dimensions {
+	a := tv.sv.a
 	th := a.th
 	size := gtx.Constraints.Max
-	fill(gtx.Ops, image.Rect(0, 0, max(gtx.Dp(1), 1), size.Y), th.Border)
-	list := fv.sv.sess.Transfers.List()
+	transfers := tv.sv.sess.Transfers
+	if tv.clear.Clicked(gtx) {
+		transfers.Clear()
+	}
+	if tv.close.Clicked(gtx) {
+		a.showServerPanels(store.PanelTasks, false)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	list := transfers.List()
 	// Unfinished transfers stay above finished ones: running, then queued,
 	// each newest first as listed.
 	rank := func(s sshx.TransferState) int {
@@ -32,18 +56,21 @@ func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
 	}
 	slices.SortStableFunc(list, func(x, y sshx.TransferInfo) int { return rank(x.State) - rank(y.State) })
 
+	if tv.buttons == nil {
+		tv.buttons = make(map[int]*widget.Clickable)
+	}
 	seen := map[int]bool{}
 	for _, ti := range list {
 		seen[ti.ID] = true
-		clk := fv.tBtns[ti.ID]
+		clk := tv.buttons[ti.ID]
 		if clk == nil {
 			clk = new(widget.Clickable)
-			fv.tBtns[ti.ID] = clk
+			tv.buttons[ti.ID] = clk
 		}
 		if clk.Clicked(gtx) {
 			switch ti.State {
 			case sshx.TransferQueued, sshx.TransferRunning:
-				fv.sv.sess.Transfers.Cancel(ti.ID)
+				transfers.Cancel(ti.ID)
 			case sshx.TransferDone:
 				if !ti.Upload && !ti.Temp {
 					revealInExplorer(ti.Local)
@@ -51,9 +78,9 @@ func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
 			}
 		}
 	}
-	for id := range fv.tBtns {
+	for id := range tv.buttons {
 		if !seen[id] {
-			delete(fv.tBtns, id)
+			delete(tv.buttons, id)
 		}
 	}
 
@@ -65,7 +92,7 @@ func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
 			layout.Inset{Left: 14, Right: 6}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						return th.txtW(gtx, "任务", 11, th.Text3, font.SemiBold)
+						return th.txtW(gtx, "传输任务", 11, th.Text3, font.SemiBold)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						finished := false
@@ -77,11 +104,11 @@ func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
 						if !finished {
 							gtx = gtx.Disabled()
 						}
-						return th.iconButton(gtx, &fv.clearBtn, icSweep, 22, 15, th.Text2, false, "清除已完成")
+						return th.iconButton(gtx, &tv.clear, icSweep, 22, 15, th.Text2, false, "清除已完成")
 					}),
 					hspace(2),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return th.iconButton(gtx, &fv.tasksClose, icClose, 22, 14, th.Text2, false, "关闭")
+						return th.iconButton(gtx, &tv.close, icClose, 22, 14, th.Text2, false, "关闭")
 					}),
 				)
 			})
@@ -90,19 +117,19 @@ func (fv *filesView) tasks(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			if len(list) == 0 {
-				fv.message(gtx, gtx.Constraints.Max.Y, icTransfer, th.Text3, "无任务")
+				th.panelMessage(gtx, gtx.Constraints.Max.Y, icTransfer, th.Text3, "无任务")
 				return layout.Dimensions{Size: gtx.Constraints.Max}
 			}
-			return th.list(gtx, &fv.tlist, len(list), func(gtx layout.Context, i int) layout.Dimensions {
-				return fv.taskRow(gtx, list[i])
+			return th.list(gtx, &tv.list, len(list), func(gtx layout.Context, i int) layout.Dimensions {
+				return tv.taskRow(gtx, list[i])
 			})
 		}),
 	)
 	return layout.Dimensions{Size: size}
 }
 
-func (fv *filesView) taskRow(gtx layout.Context, ti sshx.TransferInfo) layout.Dimensions {
-	th := fv.a.th
+func (tv *tasksView) taskRow(gtx layout.Context, ti sshx.TransferInfo) layout.Dimensions {
+	th := tv.sv.a.th
 	frac := float32(0)
 	if ti.Total > 0 {
 		frac = float32(ti.Done) / float32(ti.Total)
@@ -159,7 +186,7 @@ func (fv *filesView) taskRow(gtx layout.Context, ti sshx.TransferInfo) layout.Di
 			}),
 			hspace(4),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				clk := fv.tBtns[ti.ID]
+				clk := tv.buttons[ti.ID]
 				switch ti.State {
 				case sshx.TransferQueued, sshx.TransferRunning:
 					return th.iconButton(gtx, clk, icClose, 26, 15, th.Text2, false, "取消")

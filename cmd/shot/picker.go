@@ -11,15 +11,23 @@ import (
 	"gioui.org/io/pointer"
 )
 
+func (d *driver) settingsBounds() (left, top, right float32) {
+	w := min(d.px(900), float32(d.size.X)-d.px(36))
+	h := min(d.px(620), float32(d.size.Y)-d.px(48))
+	return (float32(d.size.X) - w) / 2, (float32(d.size.Y) - h) / 2, (float32(d.size.X) + w) / 2
+}
+
+func (d *driver) settingsCategory(index int) {
+	left, top, _ := d.settingsBounds()
+	d.click(left+d.px(28), top+d.px(float32(88+38*index)), pointer.ButtonPrimary)
+}
+
 // settingsPickerShot clicks 浏览… in the settings dialog: the file picker
 // must open above it and hand the chosen folder back to the field.
 func (d *driver) settingsPickerShot(want func(string) bool) {
-	// The settings dialog is centered and 726dp tall with a fixed layout;
-	// 浏览 sits just inside its right edge, in the download-folder row
-	// (see settingsDialog.Layout).
-	right := (float32(d.size.X) + d.px(520)) / 2
-	top := (float32(d.size.Y) - d.px(726)) / 2
-	d.click(right-d.px(51), top+d.px(413), pointer.ButtonPrimary)
+	d.settingsCategory(3) // 文件
+	_, top, right := d.settingsBounds()
+	d.click(right-d.px(72), top+d.px(132), pointer.ButtonPrimary)
 	d.until("settings picker", func() bool { return d.a.DialogCount() == 2 })
 	if d.a.DialogCount() != 2 {
 		fmt.Fprintln(os.Stderr, "picker: 浏览 did not open the picker")

@@ -23,19 +23,19 @@ import (
 	"nlrshell/internal/store"
 )
 
-// sessionView is one tab: a terminal with its monitor sidebar and file
-// panel.
+// sessionView is one SSH tab and its docked panels.
 type sessionView struct {
 	a     *App
 	sess  *sshx.Session
 	term  *TermView
 	mon   *monitorView
 	files *filesView
+	tasks tasksView
 
 	tabChrome
 	seenGen uint64
 
-	sideSplit, filesSplit           Splitter
+	docks                           serverDocks
 	reconnectClk, closeClk, stopClk widget.Clickable
 	overlayTag                      bool
 	clipSeq                         int
@@ -74,6 +74,7 @@ func newSessionView(a *App, p store.Profile) *sessionView {
 	sv.term.OnMenu = sv.termMenu
 	sv.mon = newMonitorView(sv)
 	sv.files = newFilesView(sv)
+	sv.tasks.sv = sv
 	sv.cmd = newCommandBar(sv)
 	sv.term.OnConfirmPaste = sv.confirmPaste
 	sv.sess.Transfers.OnDone = func(ti sshx.TransferInfo) {
@@ -168,7 +169,6 @@ func (sv *sessionView) termMenu() {
 // Layout draws the session tab.
 func (sv *sessionView) Layout(gtx layout.Context) layout.Dimensions {
 	a := sv.a
-	th := a.th
 	set := &a.set
 
 	sv.sess.Term.Lock()
@@ -206,81 +206,30 @@ func (sv *sessionView) Layout(gtx layout.Context) layout.Dimensions {
 	}
 
 	// Keep keyboard focus on the terminal unless another input owns it.
-	if a.menu == nil && len(a.dialogs) == 0 && !sv.term.Focused() && !sv.files.wantsFocus(gtx) && !gtx.Focused(&sv.cmd.field.Editor) {
+	filesFocused := a.serverPanelVisible(store.PanelFiles) && sv.files.wantsFocus(gtx)
+	if a.menu == nil && len(a.dialogs) == 0 && !sv.term.Focused() && !filesFocused && !gtx.Focused(&sv.cmd.field.Editor) {
 		sv.term.Focus(gtx)
 	}
 
-	// section draws a panel that fades in and out as it is switched on and
-	// off; it keeps its place until it has faded out.
-	section := func(gtx layout.Context, f *fader, on bool, w layout.Widget) layout.Dimensions {
-		p := f.step(gtx, a, on)
-		if p <= 0 {
-			return layout.Dimensions{}
-		}
-		var d layout.Dimensions
-		faded(gtx, p, image.Point{}, func() { d = w(gtx) })
-		return d
-	}
-
-	return layout.Flex{}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return section(gtx, &a.sideFade, set.ShowSidebar, func(gtx layout.Context) layout.Dimensions {
-				w := set.SidebarWidth
-				hi := max(int(float32(gtx.Constraints.Max.X)/gtx.Metric.PxPerDp)-360, 200)
-				return layout.Flex{}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						px := gtx.Dp(unit.Dp(min(w, hi)))
-						gtx.Constraints = layout.Exact(image.Pt(px, gtx.Constraints.Max.Y))
-						return sv.mon.Layout(gtx)
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						d := sv.sideSplit.Layout(gtx, th, layout.Horizontal, &w, 200, hi, 1, a.mouse)
-						if w != set.SidebarWidth {
-							a.updateSettings(func(s *store.Settings) { s.SidebarWidth = w })
-						}
-						return d
-					}),
-				)
-			})
-		}),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			total := gtx.Constraints.Max.Y
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							d := sv.layoutTerminal(gtx, state, status, err)
-							sv.cmd.layoutQuick(gtx)
-							return d
-						}),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return section(gtx, &a.cmdFade, set.CommandBar, sv.cmd.Layout)
-						}),
-					)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return section(gtx, &a.filesFade, set.ShowFiles, func(gtx layout.Context) layout.Dimensions {
-						h := set.FilesHeight
-						hi := max(int(float32(total)/gtx.Metric.PxPerDp)-140, 120)
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								d := sv.filesSplit.Layout(gtx, th, layout.Vertical, &h, 120, hi, -1, a.mouse)
-								if h != set.FilesHeight {
-									a.updateSettings(func(s *store.Settings) { s.FilesHeight = h })
-								}
-								return d
-							}),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								px := gtx.Dp(unit.Dp(min(h, hi)))
-								gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, px))
-								return sv.files.Layout(gtx)
-							}),
-						)
-					})
-				}),
-			)
-		}),
-	)
+	sv.tasks.showNew()
+	return sv.docks.layout(gtx, sv, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				d := sv.layoutTerminal(gtx, state, status, err)
+				sv.cmd.layoutQuick(gtx)
+				return d
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				p := a.cmdFade.step(gtx, a, set.CommandBar)
+				if p <= 0 {
+					return layout.Dimensions{}
+				}
+				var d layout.Dimensions
+				faded(gtx, p, image.Point{}, func() { d = sv.cmd.Layout(gtx) })
+				return d
+			}),
+		)
+	})
 }
 
 func (sv *sessionView) layoutTerminal(gtx layout.Context, state sshx.State, status string, err error) layout.Dimensions {
@@ -297,7 +246,8 @@ func (sv *sessionView) layoutTerminal(gtx layout.Context, state sshx.State, stat
 			a.Post(func() { a.closeTab(a.indexOf(sv)) })
 		}
 	}
-	sv.term.Layout(gtx)
+	// Dock previews can clip the view without resizing the running shell.
+	sv.term.Layout(gtx, !sv.docks.drag.moving)
 
 	switch state {
 	case sshx.StateConnecting:

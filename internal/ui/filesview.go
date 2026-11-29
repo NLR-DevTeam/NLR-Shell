@@ -75,23 +75,15 @@ type filesView struct {
 	sortDesc bool
 	hdr      [5]widget.Clickable
 
-	// showTasks opens the task (transfer) list beside the file list.
-	showTasks                                                                      bool
-	taskSeq                                                                        int
-	tasksBtn, tasksClose                                                           widget.Clickable
 	backBtn, upBtn, homeBtn, refreshBtn, uploadBtn, mkdirBtn, hiddenBtn, followBtn widget.Clickable
 	pathField                                                                      Field
 	cwdSeq                                                                         int
 	copyText                                                                       string
 	focusList                                                                      bool
-
-	tlist    widget.List
-	tBtns    map[int]*widget.Clickable
-	clearBtn widget.Clickable
 }
 
 func newFilesView(sv *sessionView) *filesView {
-	return &filesView{sv: sv, a: sv.a, selected: map[string]bool{}, cursor: -1, hover: -1, tBtns: map[int]*widget.Clickable{}}
+	return &filesView{sv: sv, a: sv.a, selected: map[string]bool{}, cursor: -1, hover: -1}
 }
 
 // wantsFocus reports whether one of the panel's inputs holds the keyboard
@@ -300,7 +292,7 @@ func (fv *filesView) download(es []sshx.Entry, dir string) {
 	for _, e := range es {
 		fv.sv.sess.Transfers.Download(fv.full(e.Name), dir)
 	}
-	fv.showTasks = true
+	fv.sv.tasks.showNew()
 }
 
 func (fv *filesView) downloadTo(es []sshx.Entry) {
@@ -344,7 +336,7 @@ func (fv *filesView) upload(paths []string) {
 		for _, p := range paths {
 			fv.sv.sess.Transfers.Upload(p, dir)
 		}
-		fv.showTasks = true
+		fv.sv.tasks.showNew()
 	}
 	if len(clash) == 0 {
 		start()
@@ -371,7 +363,7 @@ func (fv *filesView) transferDone(ti sshx.TransferInfo) {
 		fv.reload()
 	}
 	// The task list already shows the outcome when it is on screen.
-	if fv.showTasks && a.set.ShowFiles && a.current() == fv.sv {
+	if a.serverPanelVisible(store.PanelTasks) && a.current() == fv.sv {
 		return
 	}
 	verb := "下载"
@@ -589,17 +581,6 @@ func (fv *filesView) events(gtx layout.Context) {
 			fv.navigate(cwd)
 		}
 	}
-	if fv.tasksBtn.Clicked(gtx) {
-		fv.showTasks = !fv.showTasks
-	}
-	if fv.tasksClose.Clicked(gtx) {
-		fv.showTasks = false
-	}
-	// The task list opens by itself whenever a new task starts.
-	if seq := fv.sv.sess.Transfers.Seq(); seq != fv.taskSeq {
-		fv.taskSeq = seq
-		fv.showTasks = true
-	}
 	if fv.backBtn.Clicked(gtx) && len(fv.back) > 0 {
 		p := fv.back[len(fv.back)-1]
 		fv.back = fv.back[:len(fv.back)-1]
@@ -635,9 +616,6 @@ func (fv *filesView) events(gtx layout.Context) {
 				fv.navigate(cwd)
 			}
 		}
-	}
-	if fv.clearBtn.Clicked(gtx) {
-		fv.sv.sess.Transfers.Clear()
 	}
 	for i := range fv.hdr {
 		if fv.hdr[i].Clicked(gtx) {
@@ -792,20 +770,7 @@ func (fv *filesView) Layout(gtx layout.Context) layout.Dimensions {
 	fill(gtx.Ops, image.Rectangle{Max: size}, th.Bg1)
 	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(fv.toolbar),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			if !fv.showTasks {
-				return fv.fileList(gtx)
-			}
-			// The task list sits beside the files while it is open.
-			side := min(gtx.Dp(340), gtx.Constraints.Max.X/2)
-			return layout.Flex{}.Layout(gtx,
-				layout.Flexed(1, fv.fileList),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					gtx.Constraints = layout.Exact(image.Pt(side, gtx.Constraints.Max.Y))
-					return fv.tasks(gtx)
-				}),
-			)
-		}),
+		layout.Flexed(1, fv.fileList),
 	)
 	return layout.Dimensions{Size: size}
 }
@@ -813,54 +778,68 @@ func (fv *filesView) Layout(gtx layout.Context) layout.Dimensions {
 func (fv *filesView) toolbar(gtx layout.Context) layout.Dimensions {
 	a := fv.a
 	th := a.th
-	h := gtx.Dp(44)
+	w := gtx.Constraints.Max.X
 	connected := fv.sv.sess.State() == sshx.StateConnected
-	active := fv.sv.sess.Transfers.Active()
-	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
+	compact := w < gtx.Dp(440)
+	box, gap := unit.Dp(30), unit.Dp(4)
+	if compact {
+		box = unit.Dp(min(28, max(14, (int(float32(w)/gtx.Metric.PxPerDp)-26)/6)))
+		gap = 2
+	}
 	btn := func(clk *widget.Clickable, ic *widget.Icon, on, enabled bool, title string) layout.FlexChild {
 		return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if !enabled {
 				gtx = gtx.Disabled()
 			}
-			return th.iconButton(gtx, clk, ic, 30, 17, th.Text2, on, title)
+			return th.iconButton(gtx, clk, ic, box, min(17, box-4), th.Text2, on, title)
 		})
 	}
-	gap := hspace(4)
-	layout.Inset{Left: 8, Right: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			btn(&fv.backBtn, icBack, false, len(fv.back) > 0, "后退"), gap,
-			btn(&fv.upBtn, icUp, false, fv.path != "" && fv.path != "/", "上级目录"), gap,
-			btn(&fv.homeBtn, icHome, false, connected, "主目录"), gap,
-			btn(&fv.refreshBtn, icRefresh, false, connected, "刷新"),
-			hspace(6),
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				fv.pathField.Hint = "路径"
-				fv.pathField.Height = 30
-				return fv.pathField.box(gtx, th, func(gtx layout.Context) layout.Dimensions {
-					if !fv.loading {
-						return layout.Dimensions{}
-					}
-					return th.spinner(gtx, 16)
-				})
-			}),
-			hspace(6),
-			btn(&fv.followBtn, icFollow, a.set.FollowCwd, true, "跟随终端目录"), gap,
-			btn(&fv.hiddenBtn, icEye, a.set.ShowHidden, true, "隐藏文件"), gap,
-			btn(&fv.mkdirBtn, icNewFolder, false, connected, "新建文件夹"), gap,
-			btn(&fv.uploadBtn, icUpload, false, connected, "上传"), gap,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				d := th.iconButton(gtx, &fv.tasksBtn, icTasks, 30, 17, th.Text2, fv.showTasks, "任务")
-				// A dot marks running tasks while the list is closed.
-				if active > 0 {
-					s := gtx.Dp(7)
-					fillRR(gtx.Ops, image.Rect(d.Size.X-s-gtx.Dp(2), gtx.Dp(2), d.Size.X-gtx.Dp(2), gtx.Dp(2)+s), s/2, th.Blue)
-				}
-				return d
-			}),
-		)
+	pathField := layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+		fv.pathField.Hint = "路径"
+		fv.pathField.Height = 30
+		return fv.pathField.box(gtx, th, func(gtx layout.Context) layout.Dimensions {
+			if !fv.loading {
+				return layout.Dimensions{}
+			}
+			return th.spinner(gtx, 16)
+		})
 	})
-	fill(gtx.Ops, image.Rect(0, h-max(gtx.Dp(1), 1), gtx.Constraints.Max.X, h), th.Border)
-	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
+	sp := hspace(gap)
+	back := btn(&fv.backBtn, icBack, false, len(fv.back) > 0, "后退")
+	up := btn(&fv.upBtn, icUp, false, fv.path != "" && fv.path != "/", "上级目录")
+	home := btn(&fv.homeBtn, icHome, false, connected, "主目录")
+	refresh := btn(&fv.refreshBtn, icRefresh, false, connected, "刷新")
+	mkdir := btn(&fv.mkdirBtn, icNewFolder, false, connected, "新建文件夹")
+	upload := btn(&fv.uploadBtn, icUpload, false, connected, "上传")
+	actions := []layout.FlexChild{
+		btn(&fv.followBtn, icFollow, a.set.FollowCwd, true, "跟随终端目录"), sp,
+		btn(&fv.hiddenBtn, icEye, a.set.ShowHidden, true, "隐藏文件"),
+	}
+	row := func(h unit.Dp, children ...layout.FlexChild) layout.FlexChild {
+		return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Exact(image.Pt(w, gtx.Dp(h)))
+			return layout.Inset{Left: 8, Right: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+			})
+		})
+	}
+	var rows []layout.FlexChild
+	if compact {
+		rows = []layout.FlexChild{
+			row(37, refresh, sp, mkdir, sp, upload, hspace(6), pathField),
+			row(31, append([]layout.FlexChild{back, sp, up, sp, home, sp}, actions...)...),
+		}
+	} else {
+		rows = []layout.FlexChild{
+			row(44, append([]layout.FlexChild{
+				back, sp, up, sp, home, sp, refresh, sp, mkdir, sp, upload, hspace(6), pathField, hspace(6),
+			}, actions...)...),
+		}
+	}
+	d := layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+	h := d.Size.Y
+	fill(gtx.Ops, image.Rect(0, h-max(gtx.Dp(1), 1), w, h), th.Border)
+	return d
 }
 
 type fileCols struct {
@@ -868,14 +847,20 @@ type fileCols struct {
 }
 
 func (fv *filesView) columns(gtx layout.Context, w int) fileCols {
-	c := fileCols{size: gtx.Dp(90), time: gtx.Dp(140)}
+	c := fileCols{}
+	if w >= gtx.Dp(170) {
+		c.size = gtx.Dp(90)
+	}
+	if w >= gtx.Dp(365) {
+		c.time = gtx.Dp(140)
+	}
 	if w > gtx.Dp(620) {
 		c.mode = gtx.Dp(100)
 	}
 	if w > gtx.Dp(800) {
 		c.owner = gtx.Dp(130)
 	}
-	c.name = max(w-c.size-c.time-c.mode-c.owner-gtx.Dp(14), gtx.Dp(120))
+	c.name = max(w-c.size-c.time-c.mode-c.owner-gtx.Dp(14), 0)
 	return c
 }
 
@@ -883,6 +868,9 @@ func (fv *filesView) fileList(gtx layout.Context) layout.Dimensions {
 	a := fv.a
 	th := a.th
 	size := gtx.Constraints.Max
+	if size.Y < gtx.Dp(35) {
+		return layout.Dimensions{Size: size}
+	}
 	cols := fv.columns(gtx, size.X)
 	rowH := gtx.Dp(fileRowH)
 	hdrH := gtx.Dp(26)
@@ -1042,15 +1030,15 @@ func (fv *filesView) fileList(gtx layout.Context) layout.Dimensions {
 
 	switch {
 	case fv.errMsg != "" && len(fv.entries) == 0:
-		fv.message(gtx, listH, icError, th.Danger, fv.errMsg)
+		th.panelMessage(gtx, listH, icError, th.Danger, fv.errMsg)
 	case fv.path == "":
 		msg := "未连接"
 		if fv.loading {
 			msg = "加载中…"
 		}
-		fv.message(gtx, listH, icFolder, th.Text3, msg)
+		th.panelMessage(gtx, listH, icFolder, th.Text3, msg)
 	case len(fv.view) == 0 && !fv.loading:
-		fv.message(gtx, listH, icFolder, th.Text3, "空文件夹")
+		th.panelMessage(gtx, listH, icFolder, th.Text3, "空文件夹")
 	default:
 		lo := op.Offset(image.Pt(0, padV)).Push(gtx.Ops)
 		lg := gtx
@@ -1070,8 +1058,7 @@ func (fv *filesView) fileList(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
-func (fv *filesView) message(gtx layout.Context, h int, ic *widget.Icon, c color.NRGBA, msg string) {
-	th := fv.a.th
+func (th *Theme) panelMessage(gtx layout.Context, h int, ic *widget.Icon, c color.NRGBA, msg string) {
 	gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, h))
 	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = image.Point{}

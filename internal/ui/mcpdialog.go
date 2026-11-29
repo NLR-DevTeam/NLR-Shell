@@ -125,7 +125,7 @@ func (d *mcpDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 		d.Submit(a)
 	}
 	if d.scopeClk.Clicked(gtx) {
-		a.choiceMenu(mcpScopeChoices, &d.scope)
+		a.choiceMenu(mcpScopeChoices, d.scope, func(value string) { d.scope = value })
 	}
 	if d.restartClk.Clicked(gtx) {
 		d.errMsg = ""
@@ -218,7 +218,7 @@ func (d *mcpDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 						)
 					}),
 					hspace(12),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.toggle(gtx, &d.enabled) }),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.toggle(gtx, &d.enabled, false) }),
 				)
 			})
 		})

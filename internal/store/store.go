@@ -127,11 +127,15 @@ type Settings struct {
 	Scrollback   int     `json:"scrollback"`
 	SidebarWidth int     `json:"sidebarWidth"`
 	FilesHeight  int     `json:"filesHeight"`
-	ShowSidebar  bool    `json:"showSidebar"`
-	ShowFiles    bool    `json:"showFiles"`
-	ShowHidden   bool    `json:"showHidden"`
-	FollowCwd    bool    `json:"followCwd"`
-	CopyOnSelect bool    `json:"copyOnSelect"`
+	// ShowSidebar and ShowFiles are read when migrating older settings.
+	ShowSidebar    bool          `json:"showSidebar"`
+	ShowFiles      bool          `json:"showFiles"`
+	ServerPanels   []ServerPanel `json:"serverPanels"`
+	RightDockWidth int           `json:"rightDockWidth"`
+	TopDockHeight  int           `json:"topDockHeight"`
+	ShowHidden     bool          `json:"showHidden"`
+	FollowCwd      bool          `json:"followCwd"`
+	CopyOnSelect   bool          `json:"copyOnSelect"`
 	// RightClickPaste is the pre-1.1 form of RightClick, read for migration.
 	RightClickPaste bool   `json:"rightClickPaste,omitempty"`
 	RightClick      string `json:"rightClick"`
@@ -219,6 +223,8 @@ func DefaultSettings() Settings {
 		Scrollback:      10000,
 		SidebarWidth:    264,
 		FilesHeight:     260,
+		RightDockWidth:  264,
+		TopDockHeight:   220,
 		ShowSidebar:     true,
 		ShowFiles:       true,
 		FollowCwd:       true,
@@ -315,6 +321,13 @@ func Open(dir string) *Store {
 	if st.FilesHeight < 80 {
 		st.FilesHeight = def.FilesHeight
 	}
+	if st.RightDockWidth < 120 {
+		st.RightDockWidth = def.RightDockWidth
+	}
+	if st.TopDockHeight < 80 {
+		st.TopDockHeight = def.TopDockHeight
+	}
+	st.restoreServerPanels()
 	if st.MCP.Port < 1 || st.MCP.Port > 65535 {
 		st.MCP.Port = def.MCP.Port
 	}
@@ -557,7 +570,9 @@ func (s *Store) Groups() []string {
 func (s *Store) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.data.Settings
+	set := s.data.Settings
+	set.ServerPanels = slices.Clone(set.ServerPanels)
+	return set
 }
 
 // UpdateSettings applies f to the settings and saves them.
