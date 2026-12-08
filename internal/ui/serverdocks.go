@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"math"
 	"slices"
 
 	"gioui.org/font"
@@ -87,9 +88,10 @@ type dockList struct {
 }
 
 type serverDocks struct {
-	regions [4]dockList
-	splits  [4]Splitter
-	panels  map[store.ServerPanelID]*dockList // scrolling within top/bottom monitor tiles
+	regions     [4]dockList
+	splits      [4]Splitter
+	panelSplits map[[2]store.ServerPanelID]*Splitter
+	panels      map[store.ServerPanelID]*dockList // scrolling within top/bottom monitor tiles
 	dockGeometry
 	drag serverPanelDrag
 }
@@ -125,7 +127,10 @@ type panelDrop struct {
 	after  bool
 }
 
-const panelGripHeight = unit.Dp(26)
+const (
+	panelGripHeight = unit.Dp(26)
+	minPanelWidth   = unit.Dp(208)
+)
 
 func (d *serverDocks) layout(gtx layout.Context, sv *sessionView, terminal layout.Widget) layout.Dimensions {
 	a := sv.a
@@ -150,14 +155,14 @@ func (d *serverDocks) layout(gtx layout.Context, sv *sessionView, terminal layou
 			panels = slices.DeleteFunc(slices.Clone(panels), func(p store.ServerPanel) bool { return p.ID == id })
 		}
 	}
-	var docks [4][]store.ServerPanelID
+	var docks [4][]store.ServerPanel
 	for _, p := range panels {
 		if !p.Hidden {
-			docks[p.Dock] = append(docks[p.Dock], p.ID)
+			docks[p.Dock] = append(docks[p.Dock], p)
 		}
 	}
 	prefs := [4]*int{&a.set.SidebarWidth, &a.set.RightDockWidth, &a.set.TopDockHeight, &a.set.FilesHeight}
-	split := gtx.Dp(5)
+	split := gtx.Dp(splitterWidth)
 	width, maxWidth := dockExtents(gtx, size.X, gtx.Dp(360), split, docks[:2], prefs[:2])
 	height, maxHeight := dockExtents(gtx, size.Y, gtx.Dp(140), split, docks[2:], prefs[2:])
 	center := image.Rect(width[0], 0, size.X-width[1], size.Y)
@@ -193,7 +198,7 @@ func (d *serverDocks) layout(gtx layout.Context, sv *sessionView, terminal layou
 		value := min(*pref, hi)
 		before := value
 		layoutInRect(gtx, dividers[i], func(gtx layout.Context) layout.Dimensions {
-			return d.splits[i].Layout(gtx, a.th, axis, &value, min(lo, hi), hi, grow, a.mouse)
+			return d.splits[i].Layout(gtx, a.th, axis, &value, min(lo, hi), hi, grow, dividers[i].Min)
 		})
 		if value != before {
 			a.updateSettings(func(*store.Settings) { *pref = value })
@@ -214,7 +219,7 @@ func (d *serverDocks) layout(gtx layout.Context, sv *sessionView, terminal layou
 	return layout.Dimensions{Size: size}
 }
 
-func dockExtents(gtx layout.Context, span, reserve, split int, docks [][]store.ServerPanelID, prefs []*int) ([2]int, int) {
+func dockExtents(gtx layout.Context, span, reserve, split int, docks [][]store.ServerPanel, prefs []*int) ([2]int, int) {
 	var sizes [2]int
 	count := 0
 	for _, ids := range docks {
@@ -246,12 +251,91 @@ func layoutInRect(gtx layout.Context, r image.Rectangle, body layout.Widget) lay
 	return body(gtx)
 }
 
-func (d *serverDocks) layoutRegion(gtx layout.Context, a *App, dock store.PanelDock, ids []store.ServerPanelID, bodies map[store.ServerPanelID]layout.Widget, ghost store.ServerPanelID) {
+func panelWidthShare(p store.ServerPanel) float64 {
+	if p.WidthShare > 0 && !math.IsInf(p.WidthShare, 0) {
+		return min(p.WidthShare, 1e6)
+	}
+	return 1
+}
+
+func horizontalPanelWidths(span, minimum, split int, panels []store.ServerPanel) []int {
+	widths := make([]int, len(panels))
+	if len(panels) == 1 {
+		widths[0] = span
+		return widths
+	}
+	// Reserve a readable minimum for every panel, then divide the remaining
+	// space by the saved shares. Narrow docks retain their horizontal scroll.
+	extra := max(0, span-split*(len(panels)-1)-minimum*len(panels))
+	total := 0.0
+	for _, panel := range panels {
+		total += panelWidthShare(panel)
+	}
+	assigned, share := 0, 0.0
+	for i, panel := range panels {
+		share += panelWidthShare(panel)
+		end := int(math.Round(float64(extra) * (share / total)))
+		widths[i] = minimum + end - assigned
+		assigned = end
+	}
+	return widths
+}
+
+func (d *serverDocks) layoutPanelSplit(gtx layout.Context, a *App, r image.Rectangle, left, right store.ServerPanel, leftWidth, rightWidth int) {
+	minimum := gtx.Dp(minPanelWidth)
+	extra := leftWidth + rightWidth - 2*minimum
+	if extra <= 0 || d.drag.moving {
+		x := r.Min.X + r.Dx()/2
+		fill(gtx.Ops, image.Rect(x, r.Min.Y, x+gtx.Dp(1), r.Max.Y), a.th.Border)
+		return
+	}
+	if d.panelSplits == nil {
+		d.panelSplits = make(map[[2]store.ServerPanelID]*Splitter)
+	}
+	pair := [2]store.ServerPanelID{left.ID, right.ID}
+	splitter := d.panelSplits[pair]
+	if splitter == nil {
+		splitter = new(Splitter)
+		d.panelSplits[pair] = splitter
+	}
+	before := int(math.Round(float64(gtx.Metric.PxToDp(leftWidth))))
+	value := before
+	lo, hi := int(minPanelWidth), int(math.Round(float64(gtx.Metric.PxToDp(minimum+extra))))
+	layoutInRect(gtx, r, func(gtx layout.Context) layout.Dimensions {
+		return splitter.Layout(gtx, a.th, layout.Horizontal, &value, lo, hi, 1, r.Min)
+	})
+	if value == before {
+		return
+	}
+	// Redistribute only the two neighboring panels' shares.
+	total := panelWidthShare(left) + panelWidthShare(right)
+	fraction := float64(gtx.Dp(unit.Dp(value))-minimum) / float64(extra)
+	fraction = min(max(fraction, 0.000001), 0.999999)
+	panels := slices.Clone(a.set.ServerPanels)
+	for i, p := range panels {
+		switch p.ID {
+		case left.ID:
+			panels[i].WidthShare = total * fraction
+		case right.ID:
+			panels[i].WidthShare = total * (1 - fraction)
+		}
+	}
+	a.updateSettings(func(s *store.Settings) { s.ServerPanels = panels })
+	gtx.Execute(op.InvalidateCmd{})
+}
+
+func (d *serverDocks) layoutRegion(gtx layout.Context, a *App, dock store.PanelDock, panels []store.ServerPanel, bodies map[store.ServerPanelID]layout.Widget, ghost store.ServerPanelID) {
 	r := d.areas[dock]
 	horizontal := dock >= store.DockTop
 	th := a.th
 	region := &d.regions[dock]
-	sizes := make([]int, len(ids))
+	split := gtx.Dp(splitterWidth)
+	var widths, heights []int
+	if horizontal {
+		widths = horizontalPanelWidths(r.Dx(), gtx.Dp(minPanelWidth), split, panels)
+	} else {
+		heights = make([]int, len(panels))
+	}
 	grip := 0
 	if a.panelEditing {
 		grip = gtx.Dp(panelGripHeight)
@@ -259,14 +343,11 @@ func (d *serverDocks) layoutRegion(gtx layout.Context, a *App, dock store.PanelD
 	layoutInRect(gtx, r, func(gtx layout.Context) layout.Dimensions {
 		fill(gtx.Ops, image.Rectangle{Max: r.Size()}, th.Bg1)
 		el := func(gtx layout.Context, i int) layout.Dimensions {
-			id := ids[i]
+			id := panels[i].ID
 			width, height := r.Dx(), r.Dy()
 			if horizontal {
-				width = max(gtx.Dp(208), width/len(ids))
-				if len(ids) == 1 {
-					width = r.Dx()
-				}
-			} else if !id.IsMonitor() && len(ids) > 1 {
+				width = widths[i]
+			} else if !id.IsMonitor() && len(panels) > 1 {
 				height = min(height, max(gtx.Dp(200), height*2/3))
 			}
 			gtx.Constraints = layout.Exact(image.Pt(width, height))
@@ -283,23 +364,22 @@ func (d *serverDocks) layoutRegion(gtx layout.Context, a *App, dock store.PanelD
 				height = d.layoutPanel(gtx, th, dock, id, grip, bodies[id]).Size.Y
 			}
 			if horizontal {
-				sizes[i] = width
-				if i+1 < len(ids) {
-					fill(gtx.Ops, image.Rect(width-1, 0, width, height), th.Border)
+				if i+1 < len(panels) {
+					width += split
 				}
 			} else {
-				sizes[i] = height
-				if i+1 < len(ids) {
+				heights[i] = height
+				if i+1 < len(panels) {
 					fill(gtx.Ops, image.Rect(0, height-1, width, height), th.Border)
 				}
 			}
 			return layout.Dimensions{Size: image.Pt(width, height)}
 		}
-		if region.list.Position.First >= len(ids) {
+		if region.list.Position.First >= len(panels) {
 			region.list.Position = layout.Position{}
 		}
 		if !horizontal {
-			return th.autoHideList(gtx, &region.list, &region.fade, len(ids), el)
+			return th.autoHideList(gtx, &region.list, &region.fade, len(panels), el)
 		}
 		region.list.Axis = layout.Horizontal
 		list := material.List(th.Mat, &region.list)
@@ -307,35 +387,44 @@ func (d *serverDocks) layoutRegion(gtx layout.Context, a *App, dock store.PanelD
 		list.Indicator.Color = alpha(th.Text3, 0x88)
 		list.Indicator.HoverColor = th.Text2
 		list.Indicator.MinorWidth = 6
-		return list.Layout(gtx, len(ids), el)
+		return list.Layout(gtx, len(panels), el)
 	})
 
-	if !a.panelEditing {
+	if !horizontal && !a.panelEditing {
 		return
 	}
+	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	pos := region.list.Position
 	offset := -pos.Offset
 	ghostVisible := false
-	for i := pos.First; i < min(pos.First+pos.Count, len(ids)); i++ {
+	for i := pos.First; i < min(pos.First+pos.Count, len(panels)); i++ {
 		panel := r
 		if horizontal {
 			panel.Min.X += offset
-			panel.Max.X = panel.Min.X + sizes[i]
+			panel.Max.X = panel.Min.X + widths[i]
+			offset += widths[i] + split
+			if i+1 < len(panels) && panel.Max.X < r.Max.X {
+				divider := image.Rect(panel.Max.X, r.Min.Y, panel.Max.X+split, r.Max.Y)
+				d.layoutPanelSplit(gtx, a, divider, panels[i], panels[i+1], widths[i], widths[i+1])
+			}
 		} else {
 			panel.Min.Y += offset
-			panel.Max.Y = panel.Min.Y + sizes[i]
+			panel.Max.Y = panel.Min.Y + heights[i]
+			offset += heights[i]
+		}
+		if !a.panelEditing {
+			continue
 		}
 		head := panel
 		head.Max.Y = min(head.Max.Y, head.Min.Y+grip)
 		visible := panel.Intersect(r)
-		d.hits = append(d.hits, serverPanelHit{id: ids[i], dock: dock, bounds: panel, rect: visible, head: head.Intersect(r)})
-		if ids[i] == ghost && !visible.Empty() {
+		d.hits = append(d.hits, serverPanelHit{id: panels[i].ID, dock: dock, bounds: panel, rect: visible, head: head.Intersect(r)})
+		if panels[i].ID == ghost && !visible.Empty() {
 			ghostVisible = true
 		}
-		offset += sizes[i]
 	}
 	// An insertion after a partially visible tile may start off-screen.
-	if i := slices.Index(ids, ghost); i >= 0 && !ghostVisible {
+	if i := slices.IndexFunc(panels, func(p store.ServerPanel) bool { return p.ID == ghost }); i >= 0 && !ghostVisible {
 		region.list.ScrollTo(i)
 		gtx.Execute(op.InvalidateCmd{})
 	}
@@ -506,7 +595,7 @@ func (drag *serverPanelDrag) target(gtx layout.Context, at image.Point) (panelDr
 		if hit.dock == source.dock {
 			var offset image.Point
 			if hit.dock >= store.DockTop && hit.bounds.Min.X > source.bounds.Min.X {
-				offset.X = source.bounds.Dx()
+				offset.X = source.bounds.Dx() + gtx.Dp(splitterWidth)
 			} else if hit.dock < store.DockTop && hit.bounds.Min.Y > source.bounds.Min.Y {
 				offset.Y = source.bounds.Dy()
 			}

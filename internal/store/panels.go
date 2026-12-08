@@ -33,9 +33,10 @@ func (id ServerPanelID) IsMonitor() bool {
 // ServerPanel stores a panel's location and visibility. Entries in the same
 // dock appear in slice order.
 type ServerPanel struct {
-	ID     ServerPanelID `json:"id"`
-	Dock   PanelDock     `json:"dock"`
-	Hidden bool          `json:"hidden,omitempty"`
+	ID         ServerPanelID `json:"id"`
+	Dock       PanelDock     `json:"dock"`
+	Hidden     bool          `json:"hidden,omitempty"`
+	WidthShare float64       `json:"widthShare,omitempty"` // share of extra width in a horizontal dock; zero uses the default
 }
 
 func DefaultServerPanels() []ServerPanel {

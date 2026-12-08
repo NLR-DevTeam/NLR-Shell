@@ -166,7 +166,7 @@ func (tv *tasksView) taskRow(gtx layout.Context, ti sshx.TransferInfo) layout.Di
 				return column(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return th.txt(gtx, ti.Name, 13, th.Text) }),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						const markerSize = 12
+						const markerSize = 16
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 								return th.progress(gtx, frac, 3, barC)

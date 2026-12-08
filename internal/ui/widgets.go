@@ -564,19 +564,22 @@ func (th *Theme) autoHideList(gtx layout.Context, l *widget.List, st *listFade, 
 	return d
 }
 
+const splitterWidth = unit.Dp(5)
+
 // Splitter is a draggable divider that adjusts a size in dp.
 type Splitter struct {
 	dragging bool
+	pointer  pointer.ID
+	origin   image.Point
 	startPos image.Point
 	startVal int
 	hover    bool
 }
 
 // Layout draws the handle with the given thickness along the minor axis and
-// reports the new value while dragging. grow is +1 if moving the pointer in
-// the positive axis direction should grow the value, -1 otherwise. mouse is
-// the pointer position in window coordinates.
-func (s *Splitter) Layout(gtx layout.Context, th *Theme, axis layout.Axis, value *int, lo, hi, grow int, mouse image.Point) layout.Dimensions {
+// reports the new value while dragging. grow controls the direction in which
+// the size increases. origin is the handle's position relative to the page.
+func (s *Splitter) Layout(gtx layout.Context, th *Theme, axis layout.Axis, value *int, lo, hi, grow int, origin image.Point) layout.Dimensions {
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: s, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Enter | pointer.Leave})
 		if !ok {
@@ -586,29 +589,36 @@ func (s *Splitter) Layout(gtx layout.Context, th *Theme, axis layout.Axis, value
 		if !ok {
 			continue
 		}
+		// Incoming events are relative to the handle as drawn last frame.
+		pos := s.origin.Add(image.Pt(int(pe.Position.X), int(pe.Position.Y)))
 		switch pe.Kind {
 		case pointer.Enter:
 			s.hover = true
 		case pointer.Leave:
 			s.hover = false
 		case pointer.Press:
-			s.dragging = true
-			s.startPos = mouse
-			s.startVal = *value
-		case pointer.Release, pointer.Cancel:
-			s.dragging = false
+			if !s.dragging && (pe.Source == pointer.Touch || pe.Buttons.Contain(pointer.ButtonPrimary)) {
+				s.dragging, s.pointer = true, pe.PointerID
+				s.startPos, s.startVal = pos, *value
+				gtx.Execute(pointer.GrabCmd{Tag: s, ID: pe.PointerID})
+			}
+		case pointer.Drag, pointer.Release:
+			if !s.dragging || pe.PointerID != s.pointer {
+				continue
+			}
+			delta := pos.Sub(s.startPos).X
+			if axis == layout.Vertical {
+				delta = pos.Sub(s.startPos).Y
+			}
+			v := s.startVal + int(gtx.Metric.PxToDp(delta*grow))
+			*value = min(max(v, lo), hi)
+			s.dragging = pe.Kind != pointer.Release
+		case pointer.Cancel:
+			s.dragging, s.hover = false, false
 		}
 	}
-	if s.dragging {
-		d := mouse.Sub(s.startPos)
-		delta := d.X
-		if axis == layout.Vertical {
-			delta = d.Y
-		}
-		v := s.startVal + int(float32(delta*grow)/gtx.Metric.PxPerDp)
-		*value = min(max(v, lo), hi)
-	}
-	thick := gtx.Dp(5)
+	s.origin = origin
+	thick := gtx.Dp(splitterWidth)
 	var size image.Point
 	if axis == layout.Horizontal {
 		size = image.Pt(thick, gtx.Constraints.Max.Y)

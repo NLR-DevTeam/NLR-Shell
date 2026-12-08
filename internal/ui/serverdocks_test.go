@@ -45,11 +45,14 @@ func TestServerDockInteraction(t *testing.T) {
 		})
 		router.Frame(&ops)
 	}
-	event := func(kind pointer.Kind, buttons pointer.Buttons, at image.Point) {
+	queue := func(kind pointer.Kind, buttons pointer.Buttons, at image.Point) {
 		router.Queue(pointer.Event{
 			Kind: kind, Source: pointer.Mouse, Buttons: buttons,
 			Position: f32.Pt(float32(at.X), float32(at.Y)),
 		})
+	}
+	event := func(kind pointer.Kind, buttons pointer.Buttons, at image.Point) {
+		queue(kind, buttons, at)
 		frame()
 	}
 	click := func(at image.Point) {
@@ -228,5 +231,68 @@ func TestServerDockInteraction(t *testing.T) {
 	drop(center)
 	if got := hit(store.PanelTasks).rect; got != tasks.rect {
 		t.Fatalf("canceling the preview moved the panel: got %v, want %v", got, tasks.rect)
+	}
+
+	a.updateSettings(func(s *store.Settings) {
+		s.ServerPanels = []store.ServerPanel{
+			{ID: store.PanelFiles, Dock: store.DockBottom},
+			{ID: store.PanelTasks, Dock: store.DockBottom},
+			{ID: store.PanelCPU, Dock: store.DockBottom},
+		}
+		for _, p := range store.DefaultServerPanels() {
+			if p.ID != store.PanelFiles && p.ID != store.PanelTasks && p.ID != store.PanelCPU {
+				p.Hidden = true
+				s.ServerPanels = append(s.ServerPanels, p)
+			}
+		}
+	})
+	frame()
+	files := hit(store.PanelFiles).bounds
+	tasks = hit(store.PanelTasks)
+	cpu = hit(store.PanelCPU).bounds
+	seam := image.Pt((files.Max.X+tasks.bounds.Min.X)/2, files.Min.Y+int(titleH)+100)
+	a.panelEditing = false
+	frame()
+	event(pointer.Move, 0, seam)
+	event(pointer.Press, pointer.ButtonPrimary, seam)
+	to := seam.Add(image.Pt(130, 0))
+	event(pointer.Move, pointer.ButtonPrimary, to)
+	event(pointer.Release, 0, to)
+	a.panelEditing = true
+	frame()
+	if got := hit(store.PanelFiles).bounds.Dx(); got != files.Dx()+130 {
+		t.Fatalf("dragged divider gave files width %d, want %d", got, files.Dx()+130)
+	}
+	if got := hit(store.PanelTasks).bounds.Dx(); got != tasks.bounds.Dx()-130 {
+		t.Fatalf("dragged divider gave transfers width %d, want %d", got, tasks.bounds.Dx()-130)
+	}
+	if got := hit(store.PanelCPU).bounds; got != cpu {
+		t.Fatalf("dragging the divider moved an unrelated panel: got %v, want %v", got, cpu)
+	}
+	// Keep the last movement even when it arrives in the release frame.
+	seam = image.Pt(hit(store.PanelFiles).bounds.Max.X+2, files.Min.Y+int(titleH)+13)
+	event(pointer.Move, 0, seam)
+	event(pointer.Press, pointer.ButtonPrimary, seam)
+	to = seam.Add(image.Pt(-245, 0))
+	queue(pointer.Move, pointer.ButtonPrimary, to)
+	queue(pointer.Release, 0, to)
+	frame()
+	frame()
+	if got := hit(store.PanelFiles).bounds.Dx(); got != files.Dx()-115 {
+		t.Fatalf("release frame gave files width %d, want %d", got, files.Dx()-115)
+	}
+	oldHeight := a.set.FilesHeight
+	seam = image.Pt(100, sv.docks.terminal.Max.Y+2+int(titleH))
+	event(pointer.Move, 0, seam)
+	event(pointer.Press, pointer.ButtonPrimary, seam)
+	to = seam.Add(image.Pt(0, -30))
+	event(pointer.Move, pointer.ButtonPrimary, to)
+	event(pointer.Release, 0, to)
+	if got := a.set.FilesHeight; got != oldHeight+30 {
+		t.Fatalf("outer divider gave dock height %d, want %d", got, oldHeight+30)
+	}
+	a.Flush()
+	if got := store.Open(dir).Settings().ServerPanels; !slices.Equal(got, a.set.ServerPanels) {
+		t.Fatalf("panel widths were not persisted: %v", got)
 	}
 }
