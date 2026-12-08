@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"time"
 
 	"nlrshell/internal/sshx"
 	"nlrshell/internal/store"
@@ -116,7 +117,7 @@ func (a *App) BackgroundLoaded() bool { return a.bg.size.X > 0 }
 func (a *App) OpenFontList() {
 	for _, d := range a.dialogs {
 		if s, ok := d.(*settingsDialog); ok {
-			s.selectCategory(settingsTerminal)
+			s.selectCategory(settingsTerminal, time.Time{}, 1)
 			s.pages[settingsTerminal].list.Position.First = 0
 			s.pages[settingsTerminal].list.Position.Offset = 0
 			s.fontFamily.open = true

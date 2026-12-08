@@ -74,6 +74,7 @@ type settingsInput struct {
 	field      *Field
 	save       func()
 	valueRange string
+	rangeAt    time.Time
 	combo      bool
 	press      bool
 }
@@ -90,10 +91,12 @@ type settingsDialog struct {
 	inputs                                      []settingsInput
 	notice                                      toast
 
-	category settingsCategory
-	nav      [settingsCategoryCount]widget.Clickable
-	sidebar  settingsPageScroll
-	pages    [settingsCategoryCount]settingsPageScroll
+	category   settingsCategory
+	categoryAt time.Time
+	navFrom    [settingsCategoryCount]float32
+	nav        [settingsCategoryCount]widget.Clickable
+	sidebar    settingsPageScroll
+	pages      [settingsCategoryCount]settingsPageScroll
 
 	appearanceClk            [len(appearanceChoices)]widget.Clickable
 	accentClk, rightClickClk widget.Clickable
@@ -188,11 +191,22 @@ func (d *settingsDialog) Cancel(a *App) {
 // without closing the dialog.
 func (*settingsDialog) Multiline() bool { return true }
 
-func (d *settingsDialog) selectCategory(category settingsCategory) {
+func (d *settingsDialog) selectCategory(category settingsCategory, at time.Time, progress float32) {
 	if category != d.category {
+		for i := range d.navFrom {
+			d.navFrom[i] = d.navSelection(settingsCategory(i), progress)
+		}
 		d.fontFamily.open, d.cjkFont.open, d.emojiFont.open = false, false, false
-		d.category = category
+		d.category, d.categoryAt = category, at
 	}
+}
+
+func (d *settingsDialog) navSelection(category settingsCategory, progress float32) float32 {
+	weight := d.navFrom[category] * (1 - progress)
+	if category == d.category {
+		weight += progress
+	}
+	return weight
 }
 
 func (d *settingsDialog) Submit(_ *App) {
@@ -279,7 +293,7 @@ func (d *settingsDialog) events(gtx layout.Context, a *App) {
 	for category := range d.nav {
 		if d.nav[category].Clicked(gtx) {
 			finishEditing()
-			d.selectCategory(settingsCategory(category))
+			d.selectCategory(settingsCategory(category), gtx.Now, a.animIn(gtx, d.categoryAt, animPanel))
 		}
 	}
 	for i, choice := range appearanceChoices {
@@ -346,6 +360,11 @@ func (d *settingsDialog) events(gtx layout.Context, a *App) {
 
 func (d *settingsDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 	d.events(gtx, a)
+	if !a.set.Animations {
+		d.categoryAt = time.Time{}
+	}
+	progress := a.animIn(gtx, d.categoryAt, animPanel)
+	opacity := 0.75 + 0.25*progress
 	th := a.th
 	w := max(0, min(gtx.Dp(900), gtx.Constraints.Max.X-gtx.Dp(36)))
 	h := max(0, min(gtx.Dp(620), gtx.Constraints.Max.Y-gtx.Dp(48)))
@@ -378,9 +397,9 @@ func (d *settingsDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 	}
 	fill(gtx.Ops, image.Rect(0, 0, side, h), sideBG)
 	fill(gtx.Ops, image.Rect(side-1, 0, side, h), th.Border)
-	heading := func(title string) layout.FlexChild {
+	heading := func(title string, opacity float32) layout.FlexChild {
 		return layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return th.txtW(gtx, title, 18, th.Text, font.SemiBold)
+			return th.txtW(gtx, title, 18, alpha(th.Text, uint8(255*opacity)), font.SemiBold)
 		})
 	}
 	layoutInRect(gtx, image.Rect(0, 0, side, head), func(gtx layout.Context) layout.Dimensions {
@@ -388,16 +407,16 @@ func (d *settingsDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions { return drawIcon(gtx, icSettings, 20, th.Text2) })
 		}
 		return layout.Inset{Left: 20}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, heading("设置"))
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, heading("设置", 1))
 		})
 	})
 	layoutInRect(gtx, image.Rect(0, head, side, h), func(gtx layout.Context) layout.Dimensions {
-		return d.layoutNavigation(gtx, th, compact)
+		return d.layoutNavigation(gtx, th, compact, progress)
 	})
 	layoutInRect(gtx, image.Rect(side, 0, w, head), func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Left: 24, Right: 16}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				heading(settingsCategories[d.category].title),
+				heading(settingsCategories[d.category].title, opacity),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return th.iconButton(gtx, &d.closeClk, icClose, 32, 17, th.Text2, false, "关闭")
 				}),
@@ -406,7 +425,11 @@ func (d *settingsDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 	})
 	fill(gtx.Ops, image.Rect(side, head-1, w, head), th.Border)
 	layoutInRect(gtx, image.Rect(side, head, w, h), func(gtx layout.Context) layout.Dimensions {
-		return d.layoutPage(gtx, th, a.set)
+		var dims layout.Dimensions
+		faded(gtx, opacity, image.Pt(0, gtx.Dp(24)), func() {
+			dims = d.layoutPage(gtx, a)
+		})
+		return dims
 	})
 	if gtx.Now.Before(d.notice.until) {
 		cg := gtx
@@ -420,7 +443,7 @@ func (d *settingsDialog) Layout(gtx layout.Context, a *App) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
-func (d *settingsDialog) layoutNavigation(gtx layout.Context, th *Theme, compact bool) layout.Dimensions {
+func (d *settingsDialog) layoutNavigation(gtx layout.Context, th *Theme, compact bool, progress float32) layout.Dimensions {
 	return layout.Inset{Top: 6, Left: 8, Right: 8, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return th.autoHideList(gtx, &d.sidebar.list, &d.sidebar.fade, len(settingsCategories), func(gtx layout.Context, i int) layout.Dimensions {
 			return layout.Inset{Bottom: 2}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -432,19 +455,21 @@ func (d *settingsDialog) layoutNavigation(gtx layout.Context, th *Theme, compact
 					th.tip.hover(gtx, clk, info.title)
 				}
 				return clk.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					selected := settingsCategory(i) == d.category
+					category := settingsCategory(i)
+					weight := d.navSelection(category, progress)
 					fg := th.Text2
-					switch {
-					case selected:
-						fillRR(gtx.Ops, r, gtx.Dp(7), mix(th.Bg3, th.Accent, 0.10))
-						fillRR(gtx.Ops, image.Rect(gtx.Dp(2), gtx.Dp(8), gtx.Dp(5), size.Y-gtx.Dp(8)), gtx.Dp(2), th.Accent)
-						fg = th.AccentText
-					case clk.Hovered() || clk.Pressed():
+					if clk.Hovered() || clk.Pressed() {
 						fillRR(gtx.Ops, r, gtx.Dp(7), th.Bg3)
 						fg = th.Text
 					}
+					if weight > 0 {
+						opacity := uint8(255 * weight)
+						fillRR(gtx.Ops, r, gtx.Dp(7), alpha(mix(th.Bg3, th.Accent, 0.10), opacity))
+						fillRR(gtx.Ops, image.Rect(gtx.Dp(2), gtx.Dp(8), gtx.Dp(5), size.Y-gtx.Dp(8)), gtx.Dp(2), alpha(th.Accent, opacity))
+						fg = mix(fg, th.AccentText, weight)
+					}
 					semantic.LabelOp(info.title).Add(gtx.Ops)
-					semantic.SelectedOp(selected).Add(gtx.Ops)
+					semantic.SelectedOp(category == d.category).Add(gtx.Ops)
 					area := clip.Rect(r).Push(gtx.Ops)
 					pointer.CursorPointer.Add(gtx.Ops)
 					area.Pop()
@@ -466,7 +491,8 @@ func (d *settingsDialog) layoutNavigation(gtx layout.Context, th *Theme, compact
 	})
 }
 
-func (d *settingsDialog) layoutPage(gtx layout.Context, th *Theme, s store.Settings) layout.Dimensions {
+func (d *settingsDialog) layoutPage(gtx layout.Context, a *App) layout.Dimensions {
+	th, s := a.th, a.set
 	const dropdownWidth = 168
 	var sections []layout.Widget
 	toggle := func(label string, b *widget.Bool) layout.Widget {
@@ -475,12 +501,12 @@ func (d *settingsDialog) layoutPage(gtx layout.Context, th *Theme, s store.Setti
 		})
 	}
 	number := func(label string, field *Field) layout.Widget {
-		return settingsRow(th, label, 78, d.layoutInput(th, field, func(gtx layout.Context) layout.Dimensions {
+		return settingsRow(th, label, 78, d.layoutInput(a, field, func(gtx layout.Context) layout.Dimensions {
 			return field.Layout(gtx, th)
 		}))
 	}
 	fontField := func(label string, combo *fontCombo) layout.Widget {
-		return settingsRow(th, label, dropdownWidth, d.layoutInput(th, &combo.Field, func(gtx layout.Context) layout.Dimensions {
+		return settingsRow(th, label, dropdownWidth, d.layoutInput(a, &combo.Field, func(gtx layout.Context) layout.Dimensions {
 			return combo.Layout(gtx, th)
 		}))
 	}
@@ -543,7 +569,7 @@ func (d *settingsDialog) layoutPage(gtx layout.Context, th *Theme, s store.Setti
 			settingsGroup(th, "下载",
 				settingsRow(th, "下载位置", 304, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, d.layoutInput(th, &d.downloadDir, func(gtx layout.Context) layout.Dimensions {
+						layout.Flexed(1, d.layoutInput(a, &d.downloadDir, func(gtx layout.Context) layout.Dimensions {
 							return d.downloadDir.Layout(gtx, th)
 						})),
 						hspace(8),
@@ -570,7 +596,7 @@ func (d *settingsDialog) layoutPage(gtx layout.Context, th *Theme, s store.Setti
 	})
 }
 
-func (d *settingsDialog) layoutInput(th *Theme, field *Field, draw layout.Widget) layout.Widget {
+func (d *settingsDialog) layoutInput(a *App, field *Field, draw layout.Widget) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		dims := draw(gtx)
 		for i := range d.inputs {
@@ -583,7 +609,14 @@ func (d *settingsDialog) layoutInput(th *Theme, field *Field, draw layout.Widget
 				pass.Pop()
 				area.Pop()
 				if input.valueRange != "" && gtx.Enabled() && gtx.Focused(&field.Editor) {
-					layoutSettingsRange(gtx, th, dims.Size.X, input.valueRange)
+					if input.rangeAt.IsZero() {
+						input.rangeAt = gtx.Now
+					}
+					faded(gtx, a.animIn(gtx, input.rangeAt, animMenu), image.Pt(0, gtx.Dp(3)), func() {
+						layoutSettingsRange(gtx, a.th, dims.Size.X, input.valueRange)
+					})
+				} else {
+					input.rangeAt = time.Time{}
 				}
 				break
 			}
